@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>cc-context — How does Claude's context window grow?</title>
+<style>
+  :root {
+    --bg:#0d1117;--surface:#161b22;--border:#30363d;--text:#e6edf3;--dim:#8b949e;
+    --green:#3fb950;--yellow:#d29922;--blue:#58a6ff;--purple:#bc8cff;--orange:#ffa657;--accent:#58d8f0;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:var(--bg);color:var(--text);font-family:'Segoe UI',system-ui,sans-serif;min-height:100vh;padding:2rem 1rem;}
+  .container{max-width:780px;margin:0 auto;}
+  h1{font-size:1.5rem;font-weight:700;margin-bottom:.25rem;}
+  h1 span{color:var(--accent);}
+  .subtitle{color:var(--dim);font-size:.9rem;margin-bottom:2rem;}
+  .upload-zone{border:2px dashed var(--border);border-radius:10px;padding:2.5rem;text-align:center;cursor:pointer;transition:border-color .2s;margin-bottom:2rem;}
+  .upload-zone:hover,.upload-zone.drag{border-color:var(--accent);background:#0d1a1f;}
+  .upload-zone p{color:var(--dim);font-size:.9rem;margin-top:.5rem;}
+  .upload-btn{background:var(--accent);color:#0d1117;border:none;padding:.5rem 1.2rem;border-radius:6px;cursor:pointer;font-weight:600;font-size:.9rem;}
+  .demo-btn{background:transparent;border:1px solid var(--border);color:var(--dim);padding:.4rem 1rem;border-radius:6px;cursor:pointer;font-size:.85rem;margin-top:.75rem;}
+  .demo-btn:hover{border-color:var(--accent);color:var(--text);}
+  #results{display:none;}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1.25rem 1.5rem;margin-bottom:1rem;}
+  .card-title{font-size:.8rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin-bottom:.75rem;}
+  .big-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:.75rem;margin-bottom:1rem;}
+  .stat-box{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:1rem;text-align:center;}
+  .stat-val{font-size:1.6rem;font-weight:800;line-height:1;}
+  .stat-key{font-size:.75rem;color:var(--dim);margin-top:.3rem;}
+  .bar-row{display:flex;align-items:center;gap:.75rem;margin-bottom:.6rem;font-size:.85rem;}
+  .bar-label{width:70px;color:var(--dim);flex-shrink:0;}
+  .bar-track{flex:1;height:10px;background:var(--border);border-radius:5px;overflow:hidden;}
+  .bar-fill{height:100%;border-radius:5px;transition:width .6s ease;}
+  .bar-pct{width:42px;text-align:right;font-weight:600;}
+  .bar-count{width:55px;color:var(--dim);font-size:.78rem;}
+  .top-item{display:flex;align-items:center;gap:.75rem;padding:.4rem 0;border-bottom:1px solid var(--border);font-size:.85rem;}
+  .top-item:last-child{border:none;}
+  .top-rank{width:28px;color:var(--dim);font-size:.8rem;}
+  .top-rate{font-weight:700;color:var(--purple);min-width:80px;}
+  .top-detail{color:var(--dim);}
+  .tok-grid{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin-bottom:.5rem;}
+  .tok-row{display:flex;justify-content:space-between;padding:.3rem 0;border-bottom:1px solid var(--border);font-size:.85rem;}
+  .tok-row:last-child{border:none;}
+  .tok-val{font-weight:700;}
+  .insight{background:#0d1a1f;border:1px solid var(--accent);border-radius:8px;padding:1rem 1.25rem;font-size:.9rem;line-height:1.5;margin-bottom:1rem;}
+  .path-hint{background:#1e1a0c;border:1px solid var(--border);border-radius:6px;padding:.6rem 1rem;font-size:.8rem;color:var(--dim);font-family:monospace;margin-bottom:2rem;}
+  @media(max-width:540px){.big-stats{grid-template-columns:1fr 1fr;}}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1><span>cc-context</span></h1>
+  <p class="subtitle">How does Claude's context window grow within a session?</p>
+  <div class="path-hint">📁 ~/.claude/projects/&lt;project&gt;/*.jsonl — drag files below</div>
+  <div class="upload-zone" id="dz">
+    <button class="upload-btn" onclick="document.getElementById('fi').click()">Upload JSONL files</button>
+    <p>or drag and drop from ~/.claude/projects/</p><br>
+    <button class="demo-btn" onclick="loadDemo()">Try with demo data</button>
+    <input type="file" id="fi" accept=".jsonl" multiple style="display:none" onchange="handleFiles(this.files)">
+  </div>
+  <div id="results">
+    <div class="big-stats">
+      <div class="stat-box"><div class="stat-val" id="vSessions" style="color:var(--blue)">—</div><div class="stat-key">sessions</div></div>
+      <div class="stat-box"><div class="stat-val" id="vMedian" style="color:var(--green)">—</div><div class="stat-key">median peak ctx</div></div>
+      <div class="stat-box"><div class="stat-val" id="vHuge" style="color:var(--purple)">—</div><div class="stat-key">% huge (150K+)</div></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Session size tiers (by peak context tokens)</div>
+      <div class="bar-row"><span class="bar-label">tiny</span><div class="bar-track"><div class="bar-fill" id="bTiny" style="background:var(--dim)"></div></div><span class="bar-pct" id="pTiny">—</span><span class="bar-count" id="cTiny"></span></div>
+      <div class="bar-row"><span class="bar-label">small</span><div class="bar-track"><div class="bar-fill" id="bSmall" style="background:var(--blue)"></div></div><span class="bar-pct" id="pSmall">—</span><span class="bar-count" id="cSmall"></span></div>
+      <div class="bar-row"><span class="bar-label">medium</span><div class="bar-track"><div class="bar-fill" id="bMed" style="background:var(--green)"></div></div><span class="bar-pct" id="pMed">—</span><span class="bar-count" id="cMed"></span></div>
+      <div class="bar-row"><span class="bar-label">large</span><div class="bar-track"><div class="bar-fill" id="bLarge" style="background:var(--yellow)"></div></div><span class="bar-pct" id="pLarge">—</span><span class="bar-count" id="cLarge"></span></div>
+      <div class="bar-row"><span class="bar-label">huge</span><div class="bar-track"><div class="bar-fill" id="bHuge" style="background:var(--purple)"></div></div><span class="bar-pct" id="pHuge">—</span><span class="bar-count" id="cHuge"></span></div>
+      <p style="font-size:.75rem;color:var(--dim);margin-top:.75rem">tiny &lt;5K &nbsp;|&nbsp; small 5–20K &nbsp;|&nbsp; medium 20–60K &nbsp;|&nbsp; large 60–150K &nbsp;|&nbsp; huge 150K+</p>
+    </div>
+    <div class="card">
+      <div class="card-title">Total token consumption (all sessions)</div>
+      <div class="tok-row"><span>Input (fresh)</span><span class="tok-val" id="tInput">—</span></div>
+      <div class="tok-row"><span>Cache reads</span><span class="tok-val" id="tCacheR" style="color:var(--green)">—</span></div>
+      <div class="tok-row"><span>Cache written</span><span class="tok-val" id="tCacheW">—</span></div>
+      <div class="tok-row"><span>Output</span><span class="tok-val" id="tOutput">—</span></div>
+      <div class="tok-row" style="border-top:1px solid var(--border);margin-top:.25rem;padding-top:.5rem"><span style="font-weight:600">Grand total</span><span class="tok-val" id="tTotal" style="color:var(--accent)">—</span></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Largest sessions (by peak context)</div>
+      <div id="topList"></div>
+    </div>
+    <div id="insightBox"></div>
+  </div>
+</div>
+<script>
+const dz=document.getElementById('dz');
+dz.addEventListener('dragover',e=>{e.preventDefault();dz.classList.add('drag');});
+dz.addEventListener('dragleave',()=>dz.classList.remove('drag'));
+dz.addEventListener('drop',e=>{e.preventDefault();dz.classList.remove('drag');handleFiles(e.dataTransfer.files);});
+function handleFiles(files){
+  Promise.all([...files].map(f=>new Promise((res,rej)=>{const r=new FileReader();r.onload=e=>res(e.target.result);r.onerror=rej;r.readAsText(f);})))
+    .then(texts=>analyze(texts.join('\n')));
+}
+function analyze(raw){
+  const sessionMap={};
+  for(const line of raw.split('\n')){
+    if(!line)continue;
+    let d;try{d=JSON.parse(line);}catch{continue;}
+    const sid=d.sessionId||d.session_id||'x';
+    if(!sessionMap[sid])sessionMap[sid]={peak:0,tI:0,tO:0,tCR:0,tCC:0,turns:0};
+    const msg=d.message||d;
+    if(msg&&msg.role==='assistant'&&msg.usage){
+      const u=msg.usage;
+      const i=u.input_tokens||0,cr=u.cache_read_input_tokens||0,cc=u.cache_creation_input_tokens||0,o=u.output_tokens||0;
+      const ctx=i+cr+cc;
+      if(ctx>sessionMap[sid].peak)sessionMap[sid].peak=ctx;
+      sessionMap[sid].tI+=i;sessionMap[sid].tO+=o;sessionMap[sid].tCR+=cr;sessionMap[sid].tCC+=cc;
+      sessionMap[sid].turns++;
+    }
+  }
+  const sessions=Object.values(sessionMap).filter(s=>s.turns>0&&s.peak>0);
+  if(!sessions.length){alert('No sessions with usage data found.');return;}
+  const n=sessions.length;
+  const tiny=sessions.filter(s=>s.peak<5000).length;
+  const small=sessions.filter(s=>s.peak>=5000&&s.peak<20000).length;
+  const med=sessions.filter(s=>s.peak>=20000&&s.peak<60000).length;
+  const large=sessions.filter(s=>s.peak>=60000&&s.peak<150000).length;
+  const huge=sessions.filter(s=>s.peak>=150000).length;
+  const peaks=sessions.map(s=>s.peak).sort((a,b)=>a-b);
+  const mPeak=peaks[Math.floor(n/2)];
+  const tI=sessions.reduce((a,s)=>a+s.tI,0);
+  const tO=sessions.reduce((a,s)=>a+s.tO,0);
+  const tCR=sessions.reduce((a,s)=>a+s.tCR,0);
+  const tCC=sessions.reduce((a,s)=>a+s.tCC,0);
+  const top=[...sessions].sort((a,b)=>b.peak-a.peak).slice(0,3);
+  render({n,tiny,small,med,large,huge,mPeak,tI,tO,tCR,tCC,top});
+}
+function fmtK(n){return n>=1e9?(n/1e9).toFixed(1)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(0)+'K':Math.round(n).toString();}
+function pct(a,t){return t?Math.round(a/t*100):0;}
+function render(d){
+  document.getElementById('results').style.display='block';
+  document.getElementById('vSessions').textContent=d.n.toLocaleString();
+  document.getElementById('vMedian').textContent=fmtK(d.mPeak);
+  document.getElementById('vHuge').textContent=pct(d.huge,d.n)+'%';
+  const sb=(bId,pId,cId,n)=>{const p=pct(n,d.n);document.getElementById(bId).style.width=p+'%';document.getElementById(pId).textContent=p+'%';document.getElementById(cId).textContent='('+n+')'};
+  sb('bTiny','pTiny','cTiny',d.tiny);sb('bSmall','pSmall','cSmall',d.small);sb('bMed','pMed','cMed',d.med);sb('bLarge','pLarge','cLarge',d.large);sb('bHuge','pHuge','cHuge',d.huge);
+  document.getElementById('tInput').textContent=fmtK(d.tI);
+  document.getElementById('tCacheR').textContent=fmtK(d.tCR)+' ('+pct(d.tCR,d.tI+d.tCR+d.tCC)+'% of input)';
+  document.getElementById('tCacheW').textContent=fmtK(d.tCC);
+  document.getElementById('tOutput').textContent=fmtK(d.tO);
+  document.getElementById('tTotal').textContent=fmtK(d.tI+d.tO+d.tCR+d.tCC);
+  document.getElementById('topList').innerHTML=d.top.map((s,i)=>`<div class="top-item"><span class="top-rank">#${i+1}</span><span class="top-rate">${fmtK(s.peak)} tokens</span><span class="top-detail">${Math.round(s.peak/2000)}% of 200K window, ${s.turns} turns</span></div>`).join('');
+  document.getElementById('insightBox').innerHTML=`<div class="insight"><strong>Median session uses ${fmtK(d.mPeak)} tokens (${Math.round(d.mPeak/200000*100)}% of the 200K window).</strong><br>${pct(d.huge,d.n)}% of sessions push past 150K tokens — approaching compaction territory.<br>Cache reads: ${fmtK(d.tCR)} total (${pct(d.tCR,d.tI+d.tCR+d.tCC)}% of all input) — prompt caching is essential.</div>`;
+}
+function loadDemo(){render({n:471,tiny:0,small:8,med:173,large:126,huge:164,mPeak:90000,tI:5100000,tO:19400000,tCR:22100000000,tCC:668600000,top:[{peak:190000,turns:346},{peak:181000,turns:5881},{peak:180000,turns:205}]});}
+</script>
+</body>
+</html>
