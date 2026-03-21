@@ -1,7 +1,7 @@
 {
   "name": "@yurukusa/cc-context",
   "version": "1.0.0",
-  "description": "How does Claude's context window grow within a session? Context window usage analysis — size tiers, growth patterns, and compaction pressure.",
+  "description": "How does Claude's context window grow within a session? Context window usage analysis \u2014 size tiers, growth patterns, and compaction pressure.",
   "type": "module",
   "bin": {
     "cc-context": "./cli.mjs"
@@ -21,5 +21,6 @@
   "license": "MIT",
   "engines": {
     "node": ">=18"
-  }
+  },
+  "homepage": "https://github.com/yurukusa/cc-context#readme"
 }
