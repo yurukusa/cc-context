@@ -1,5 +1,5 @@
 {
-  "name": "cc-context",
+  "name": "@yurukusa/cc-context",
   "version": "1.0.0",
   "description": "How does Claude's context window grow within a session? Context window usage analysis — size tiers, growth patterns, and compaction pressure.",
   "type": "module",
